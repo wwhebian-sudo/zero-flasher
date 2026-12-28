@@ -28,7 +28,7 @@ jobs:
           FT_FLAGS=$(pkg-config --cflags --libs freetype2)
           g++ -std=c++17 -O2 -Wall -Wextra -Isrc -pthread \
             src/model/I18n.cpp src/model/SerialPortModel.cpp \
-            src/model/FirmwareModel.cpp src/model/EsptoolRunner.cpp \
+            src/model/FirmwareModel.cpp src/model/EsptoolRunner.cpp src/model/CatalogJson.cpp \
             src/main_fb.cpp $FT_FLAGS -o zero-flasher
       - name: Package .deb
         run: |
