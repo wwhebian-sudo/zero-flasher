@@ -1,0 +1,10 @@
+build/
+*.deb
+*.o
+*.obj
+*.a
+*.exe
+/zero-flasher
+pkg/
+.DS_Store
+Thumbs.db

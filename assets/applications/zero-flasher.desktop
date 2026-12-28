@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Zero Flasher
+Name[zh_CN]=Zero 刷机
+Comment=Portable ESP32 firmware flasher for Cardputer-Adv & StackChan
+Comment[zh_CN]=便携 ESP32 固件刷机工具（支持 Cardputer-Adv / StackChan）
+Exec=/usr/bin/zero-flasher
+Icon=/usr/share/APPLaunch/share/images/zero-flasher.png
+Terminal=false
+Type=Application
+Categories=System;Utility;

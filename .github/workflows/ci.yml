@@ -1,0 +1,56 @@
+name: CI & ARM64 Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -DZEROFLASHER_BUILD_TESTS=ON
+      - name: Build
+        run: cmake --build build -j
+      - name: Run Unit Tests
+        run: ctest --test-dir build --output-on-failure
+
+  build-arm64-deb:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build deps
+        run: sudo apt-get update && sudo apt-get install -y g++ pkg-config libfreetype-dev dpkg-dev
+      - name: Compile ARM64 binary
+        run: |
+          FT_FLAGS=$(pkg-config --cflags --libs freetype2)
+          g++ -std=c++17 -O2 -Wall -Wextra -Isrc -pthread \
+            src/model/I18n.cpp src/model/SerialPortModel.cpp \
+            src/model/FirmwareModel.cpp src/model/EsptoolRunner.cpp \
+            src/main_fb.cpp $FT_FLAGS -o zero-flasher
+      - name: Package .deb
+        run: |
+          mkdir -p pkg/DEBIAN pkg/usr/bin pkg/usr/share/APPLaunch/applications pkg/usr/share/APPLaunch/share/images pkg/usr/share/zero-flasher
+          cp zero-flasher pkg/usr/bin/zero-flasher
+          chmod 755 pkg/usr/bin/zero-flasher
+          cp assets/applications/zero-flasher.desktop pkg/usr/share/APPLaunch/applications/zero-flasher.desktop
+          cp assets/images/zero-flasher.png pkg/usr/share/APPLaunch/share/images/zero-flasher.png
+          cp assets/firmwares.json pkg/usr/share/zero-flasher/firmwares.json
+          cat > pkg/DEBIAN/control << 'EOF'
+          Package: zero-flasher
+          Version: 1.0.1
+          Section: utils
+          Priority: optional
+          Architecture: arm64
+          Depends: libfreetype6
+          Recommends: esptool
+          Maintainer: wwhebian-sudo <wwhebian-sudo@users.noreply.github.com>
+          Description: Portable ESP32 firmware flasher for CardputerZero
+          EOF
+          dpkg-deb --root-owner-group --build pkg zero-flasher_1.0.1_arm64.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zero-flasher-arm64-deb
+          path: zero-flasher_1.0.1_arm64.deb
