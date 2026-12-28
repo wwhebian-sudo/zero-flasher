@@ -264,7 +264,29 @@ EsptoolChoice SelectEsptool(bool forceNoStub) {
     std::string bin = "esptool";
     if (access("/usr/bin/esptool", X_OK) == 0) bin = "/usr/bin/esptool";
     else if (access("/usr/bin/esptool.py", X_OK) == 0) bin = "/usr/bin/esptool.py";
-    return {bin, forceNoStub, 460800};
+    // Auto-fallback to --no-stub if Debian 13 stripped stub_flasher_*.json blobs.
+    bool hasStub = access("/usr/lib/python3/dist-packages/esptool/targets/stub_flasher/stub_flasher_32s3.json", R_OK) == 0;
+    bool useNoStub = forceNoStub || !hasStub;
+    return {bin, useNoStub, useNoStub ? 460800 : 115200};
+}
+
+char KeyCodeToChar(uint16_t code) {
+    static const char* kTop = "qwertyuiop";
+    if (code >= KEY_Q && code <= KEY_P) return kTop[code - KEY_Q];
+    static const char* kHome = "asdfghjkl";
+    if (code >= KEY_A && code <= KEY_L) return kHome[code - KEY_A];
+    static const char* kBot = "zxcvbnm";
+    if (code >= KEY_Z && code <= KEY_M) return kBot[code - KEY_Z];
+    if (code >= KEY_1 && code <= KEY_9) return static_cast<char>('1' + (code - KEY_1));
+    if (code == KEY_0) return '0';
+    if (code == KEY_MINUS) return '-';
+    if (code == KEY_SPACE) return ' ';
+    return 0;
+}
+
+std::string ToLowerStr(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
 }
 
 enum class Screen { Home, OnlineCats, Online, Local, Detect, Tools };
@@ -324,16 +346,19 @@ int main() {
                   [](const auto& a, const auto& b) { return a.second > b.second; });
     };
     reloadCatalog();
-    bool forceNoStub = true; // Default: rock-solid ROM mode for Cardputer-Adv USB-CDC
+    bool forceNoStub = false; // Default: FAST stub + zlib (-z) @ 115200 (PC-speed on USB-CDC!)
     std::vector<FirmwareEntry> filteredCatalog;
     std::string selectedCategory = "All";
+    bool searchActive = false;
+    std::string searchQuery;
     auto applyCatalogFilter = [&](const std::string& cat) {
         selectedCategory = cat;
         filteredCatalog.clear();
+        const std::string needle = ToLowerStr(searchQuery);
         for (const auto& f : catalog) {
-            if (cat == "All" || f.device == cat) {
-                filteredCatalog.push_back(f);
-            }
+            if (cat != "All" && f.device != cat) continue;
+            if (!needle.empty() && ToLowerStr(f.name).find(needle) == std::string::npos) continue;
+            filteredCatalog.push_back(f);
         }
         std::sort(filteredCatalog.begin(), filteredCatalog.end(),
                   [](const FirmwareEntry& a, const FirmwareEntry& b) {
@@ -400,7 +425,7 @@ int main() {
             fb.FillRect(0, 0, kW, kTopH, kBar);
             const bool zh = (I18n::GetLanguage() == Language::ZH);
             fb.Text(6, 16, I18n::Tr(StrKey::AppTitle), kText);
-            fb.TextRight(kW - 6, 16, "v1.6.0", kSub);
+            fb.TextRight(kW - 6, 16, (screen == Screen::Online && searchActive) ? ("/" + searchQuery + "_") : "v1.7.0", kSub);
 
             if (screen == Screen::Home) {
                 DrawRow(fb, 0, I18n::Tr(StrKey::MenuOnline), I18n::Tr(StrKey::MenuOnlineDesc), cursor == 0);
@@ -460,7 +485,7 @@ int main() {
             } else if (screen == Screen::Tools) {
                 DrawRow(fb, 0, zh ? "擦除整片 Flash (救砖)" : "Erase Flash (Rescue)", "esptool", cursor == 0, kDanger);
                 DrawRow(fb, 1, zh ? "偏移切换: " + pendingOffset : "Offset: " + pendingOffset, "Enter", cursor == 1, kAccent);
-                DrawRow(fb, 2, zh ? (forceNoStub ? "模式: 稳定 ROM (Adv推荐)" : "模式: 高速 Stub (CH9102)") : (forceNoStub ? "Mode: ROM (Stable)" : "Mode: Stub (Fast)"), "Enter", cursor == 2, forceNoStub ? kOk : kWarn);
+                DrawRow(fb, 2, zh ? (forceNoStub ? "模式: 兼容 ROM (无压缩)" : "模式: 极速 Stub (推荐)") : (forceNoStub ? "Mode: ROM (Compat)" : "Mode: Stub (Fast)"), "Enter", cursor == 2, forceNoStub ? kWarn : kOk);
                 DrawRow(fb, 3, I18n::Tr(StrKey::PowerWarning), "", false, kWarn);
             }
 
@@ -510,7 +535,9 @@ int main() {
                 ? (std::string(I18n::Tr(StrKey::HintOpen)) + "  " + (zh ? "[Tab] EN" : "[Tab] 中文") + "  " + I18n::Tr(StrKey::HintExit))
                 : (screen == Screen::OnlineCats)
                     ? (std::string(I18n::Tr(StrKey::HintOpen)) + "  " + (zh ? "[Tab] 同步官网" : "[Tab] Sync") + "  " + I18n::Tr(StrKey::HintBack))
-                    : (std::string(I18n::Tr(StrKey::HintOpen)) + "   " + I18n::Tr(StrKey::HintBack));
+                    : (screen == Screen::Online)
+                        ? (std::string(I18n::Tr(StrKey::HintOpen)) + "  " + (zh ? "[Tab] 搜索" : "[Tab] Search") + "  " + I18n::Tr(StrKey::HintBack))
+                        : (std::string(I18n::Tr(StrKey::HintOpen)) + "   " + I18n::Tr(StrKey::HintBack));
             fb.Text(6, kH - 7, hint, kAccent);
             fb.Present();
         }
@@ -575,7 +602,8 @@ int main() {
                         continue;
                     }
 
-                    if (ev.code == KEY_UP || ev.code == KEY_LEFT || ev.code == KEY_F || ev.code == KEY_Z) {
+                    if (ev.code == KEY_UP || ev.code == KEY_LEFT ||
+                        (!searchActive && (ev.code == KEY_F || ev.code == KEY_Z))) {
                         int n = (screen == Screen::Home) ? 4 :
                                 (screen == Screen::OnlineCats) ? std::max(1, static_cast<int>(categories.size())) :
                                 (screen == Screen::Local) ? std::max(1, static_cast<int>(localBins.size())) :
@@ -583,7 +611,8 @@ int main() {
                                 (screen == Screen::Detect) ? std::max(1, static_cast<int>(ports.size())) : 3;
                         cursor = (cursor - 1 + n) % n;
                         g_dirty = true;
-                    } else if (ev.code == KEY_DOWN || ev.code == KEY_RIGHT || ev.code == KEY_X || ev.code == KEY_C) {
+                    } else if (ev.code == KEY_DOWN || ev.code == KEY_RIGHT ||
+                               (!searchActive && (ev.code == KEY_X || ev.code == KEY_C))) {
                         int n = (screen == Screen::Home) ? 4 :
                                 (screen == Screen::OnlineCats) ? std::max(1, static_cast<int>(categories.size())) :
                                 (screen == Screen::Local) ? std::max(1, static_cast<int>(localBins.size())) :
@@ -598,14 +627,23 @@ int main() {
                             size_t sl = cached.find_last_of('/');
                             if (sl != std::string::npos) {
                                 std::string dir = cached.substr(0, sl);
-                                system(("mkdir -p \"" + dir + "\"").c_str());
+                                if (system(("mkdir -p \"" + dir + "\"").c_str()) != 0) {}
                             }
                             startEsptoolTask("Sync Catalog", {"/usr/bin/curl", "-fL", "--progress-bar", "-o", cached, kOnlineCatalogUrl});
+                        } else if (screen == Screen::Online) {
+                            searchActive = !searchActive;
+                            if (!searchActive) {
+                                searchQuery.clear();
+                                applyCatalogFilter(selectedCategory);
+                                cursor = 0;
+                            }
+                            g_dirty = true;
                         } else if (screen == Screen::Tools) {
                             pendingOffset = (pendingOffset == "0x0") ? "0x10000" : "0x0";
                             g_dirty = true;
                         }
-                    } else if (ev.code == KEY_ENTER || ev.code == KEY_KPENTER || ev.code == KEY_SPACE) {
+                    } else if (ev.code == KEY_ENTER || ev.code == KEY_KPENTER ||
+                               (!searchActive && ev.code == KEY_SPACE)) {
                         if (screen == Screen::Home) {
                             if (cursor == 0) { screen = Screen::OnlineCats; cursor = 0; }
                             else if (cursor == 1) { localBins = FirmwareModel::ScanLocalBinFiles(DefaultFirmwareDirs()); screen = Screen::Local; cursor = 0; }
@@ -667,10 +705,33 @@ int main() {
                                 g_dirty = true;
                             }
                         }
+                    } else if (ev.code == KEY_BACKSPACE && searchActive && screen == Screen::Online) {
+                        if (!searchQuery.empty()) {
+                            searchQuery.pop_back();
+                            applyCatalogFilter(selectedCategory);
+                            cursor = 0;
+                        } else {
+                            searchActive = false;
+                        }
+                        g_dirty = true;
                     } else if (ev.code == KEY_ESC || ev.code == KEY_BACKSPACE) {
-                        if (screen == Screen::Home) g_running = false;
+                        if (searchActive) {
+                            searchActive = false;
+                            searchQuery.clear();
+                            applyCatalogFilter(selectedCategory);
+                            cursor = 0;
+                            g_dirty = true;
+                        } else if (screen == Screen::Home) g_running = false;
                         else if (screen == Screen::Online) { screen = Screen::OnlineCats; cursor = 0; g_dirty = true; }
                         else { screen = Screen::Home; cursor = 0; g_dirty = true; }
+                    } else if (searchActive && screen == Screen::Online) {
+                        char ch = KeyCodeToChar(ev.code);
+                        if (ch != 0) {
+                            searchQuery.push_back(ch);
+                            applyCatalogFilter(selectedCategory);
+                            cursor = 0;
+                            g_dirty = true;
+                        }
                     }
                 }
             }
